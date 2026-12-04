@@ -2,7 +2,7 @@ from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from .providers import ProviderError, tomtom
+from .providers import ProviderError, openmeteo, tomtom
 from .serializers import PlanRequestSerializer
 from .services import plan_trip
 
@@ -26,7 +26,12 @@ def places(request):
 
 @api_view(["POST"])
 def plan(request):
-    """Three routes with checkpoints, risk, a recommendation and heatmap data."""
+    """Three routes with checkpoints, risk, a recommendation and heatmap data.
+
+    If the weather service is rate limiting this server, the reply is instead
+    {"weather_requests": [...]}: the client fetches those URLs and posts the
+    same trip again with the results under "weather".
+    """
     serializer = PlanRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
@@ -37,7 +42,10 @@ def plan(request):
             departure=data["departure"],
             load_lb=data["load_weight_lb"],
             interval_miles=data["interval_miles"],
+            supplied_weather=data.get("weather"),
         )
+    except openmeteo.WeatherNeeded as needed:
+        return Response({"weather_requests": needed.requests})
     except ProviderError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
     return Response(result)

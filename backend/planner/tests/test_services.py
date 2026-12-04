@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from django.core.cache import cache
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIClient
 
 from planner import geo, services
@@ -127,7 +127,7 @@ class PlanEndpointTests(SimpleTestCase):
             "interval_miles": 25,
         }
 
-    def fake_weather(self, points, start, end, step=openmeteo.GRID_STEP):
+    def fake_weather(self, points, start, end, step=openmeteo.GRID_STEP, supplied=None):
         """Windy (40 mph) west of -100.5 longitude, calm elsewhere."""
         out = {}
         for p in points:
@@ -170,6 +170,32 @@ class PlanEndpointTests(SimpleTestCase):
         self.assertEqual(len(heat["points"]), len(heat["levels"]))
         self.assertEqual(len(heat["levels"][0]), 49)
         self.assertIn(3, {lv for row in heat["levels"] for lv in row})
+
+    def test_weather_relay_round_trip(self):
+        """Rate-limited server: first reply lists URLs, second call scores client data."""
+        routes = [straight_route(60, 60, lon=-101.0), straight_route(60, 50, lon=-100.0),
+                  straight_route(60, 40, lon=-99.0)]
+        limited = mock.Mock(status_code=429)
+        limited.json.return_value = {"error": True, "reason": "Daily API request limit exceeded."}
+        with mock.patch("planner.services.tomtom.get_routes", return_value=(routes, "truck")), \
+             mock.patch("planner.providers.openmeteo.requests.get", return_value=limited):
+            first = self.client.post("/api/plan/", self.payload, format="json").json()
+            self.assertEqual(list(first), ["weather_requests"])
+
+            weather = []
+            for request in first["weather_requests"]:
+                start = int(DEPARTURE.timestamp()) // 21600 * 21600
+                block = {"hourly": {"time": [start + 3600 * i for i in range(80)],
+                                    "wind_speed_10m": [47.0] * 80, "wind_gusts_10m": [55.0] * 80,
+                                    "rain": [0.0] * 80, "showers": [0.0] * 80, "snowfall": [0.0] * 80}}
+                weather.append({"cells": request["cells"], "data": [block] * len(request["cells"])})
+            second = self.client.post("/api/plan/", {**self.payload, "weather": weather}, format="json")
+
+        self.assertEqual(second.status_code, 200, second.content)
+        body = second.json()
+        # 47 mph with a 42,000 lb load is No Travel everywhere
+        self.assertEqual({r["max_level"] for r in body["routes"]}, {4})
+        self.assertIn("No Travel", body["advisory"])
 
     def test_validation_errors(self):
         bad = {**self.payload, "interval_miles": 30}
@@ -228,12 +254,48 @@ class ForecastGridTests(SimpleTestCase):
                          (datetime(2026, 12, 8, 12, tzinfo=timezone.utc),
                           datetime(2026, 12, 9, 6, tzinfo=timezone.utc)))
 
-    def test_rate_limit_gives_a_clear_message(self):
+    def limited(self):
         response = mock.Mock(status_code=429)
-        response.json.return_value = {"error": True, "reason": "Minutely API request limit exceeded."}
-        with mock.patch("planner.providers.openmeteo.requests.get", return_value=response):
+        response.json.return_value = {"error": True, "reason": "Daily API request limit exceeded."}
+        return mock.patch("planner.providers.openmeteo.requests.get", return_value=response)
+
+    def test_rate_limited_server_asks_the_client_to_fetch(self):
+        with self.limited() as get:
+            with self.assertRaises(openmeteo.WeatherNeeded) as caught:
+                openmeteo.get_forecasts([(35.0, -100.0), (36.0, -100.0)], DEPARTURE, DEPARTURE + timedelta(hours=2))
+            request = caught.exception.requests[0]
+            self.assertEqual(request["cells"], [[35.0, -100.0], [36.0, -100.0]])
+            self.assertIn("latitude=35.00,36.00", request["url"])
+            self.assertIn("wind_speed_unit=mph", request["url"])
+            # the server remembers it is blocked and does not try again straight away
+            with self.assertRaises(openmeteo.WeatherNeeded):
+                openmeteo.get_forecasts([(35.0, -100.0)], DEPARTURE, DEPARTURE + timedelta(hours=2))
+            self.assertEqual(get.call_count, 1)
+
+    @override_settings(OPEN_METEO_API_KEY="paid-key")
+    def test_rate_limit_with_an_api_key_is_a_plain_error(self):
+        with self.limited():
             with self.assertRaisesMessage(ProviderError, "try again in a minute"):
                 openmeteo.get_forecasts([(35.0, -100.0)], DEPARTURE, DEPARTURE + timedelta(hours=2))
+
+    def test_client_supplied_forecasts_are_used_and_cached(self):
+        hours = [int(DEPARTURE.timestamp()) + 3600 * i for i in range(3)]
+        block = {"hourly": {"time": hours, "wind_speed_10m": [50, 50, 50], "wind_gusts_10m": [60, 60, 60],
+                            "rain": [0, 0, 0], "showers": [0, 0, 0], "snowfall": [0, 0, 0]}}
+        supplied = [{"cells": [[35.0, -100.0], [36.0, -100.0]], "data": [block, block]}]
+        with mock.patch("planner.providers.openmeteo.requests.get") as get:
+            first = openmeteo.get_forecasts([(35.0, -100.0), (36.0, -100.0)], DEPARTURE,
+                                            DEPARTURE + timedelta(hours=2), supplied=supplied)
+            again = openmeteo.get_forecasts([(35.0, -100.0)], DEPARTURE, DEPARTURE + timedelta(hours=2))
+        get.assert_not_called()
+        self.assertEqual(first[(36.0, -100.0)].sample(DEPARTURE)["wind_mph"], 50)
+        self.assertEqual(again[(35.0, -100.0)].wind, [50, 50, 50])
+
+    def test_bad_client_data_is_rejected(self):
+        supplied = [{"cells": [[35.0, -100.0], [36.0, -100.0]], "data": [{"hourly": {}}]}]
+        with self.assertRaises(ProviderError):
+            openmeteo.get_forecasts([(35.0, -100.0)], DEPARTURE, DEPARTURE + timedelta(hours=2),
+                                    supplied=supplied)
 
     def test_long_trip_stays_within_the_free_weather_quota(self):
         """Chicago to Dallas at 10-mile spacing must need well under 600 cells."""

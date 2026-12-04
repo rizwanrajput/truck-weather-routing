@@ -41,10 +41,47 @@ export function searchPlaces(query: string, signal: AbortSignal): Promise<Place[
   return request<Place[]>(`/api/places/?q=${encodeURIComponent(query)}`, { signal })
 }
 
-export function planTrip(payload: PlanRequest): Promise<Plan> {
-  return request<Plan>('/api/plan/', {
+interface WeatherRequest {
+  url: string
+  cells: [number, number][]
+}
+
+function postPlan(body: unknown): Promise<Plan | { weather_requests: WeatherRequest[] }> {
+  return request('/api/plan/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   })
+}
+
+/**
+ * Fetch forecasts straight from the weather service, one request at a time
+ * (it rejects bursts). Used when the API server itself is being rate limited:
+ * the free weather tier is limited per IP address and cloud hosts share theirs.
+ */
+async function fetchWeather(requests: WeatherRequest[]) {
+  const results = []
+  for (const { url, cells } of requests) {
+    let response: Response
+    try {
+      response = await fetch(url)
+    } catch {
+      throw new Error('Could not reach the weather service. Check your connection and try again.')
+    }
+    if (!response.ok) {
+      throw new Error('The weather service is rate limiting requests. Please try again in a minute.')
+    }
+    results.push({ cells, data: await response.json() })
+  }
+  return results
+}
+
+export async function planTrip(payload: PlanRequest): Promise<Plan> {
+  let body: PlanRequest & { weather?: unknown } = payload
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await postPlan(body)
+    if (!('weather_requests' in result)) return result
+    body = { ...payload, weather: await fetchWeather(result.weather_requests) }
+  }
+  throw new Error('Weather data could not be loaded. Please try again.')
 }

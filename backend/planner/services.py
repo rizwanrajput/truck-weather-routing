@@ -145,7 +145,7 @@ def _map_geometry(raw: tomtom.RawRoute, spans: list[tuple]) -> tuple[list, list]
 
 
 def plan_trip(origin: dict, destination: dict, departure: datetime,
-              load_lb: float, interval_miles: int) -> dict:
+              load_lb: float, interval_miles: int, supplied_weather: list[dict] | None = None) -> dict:
     o, d = (origin["lat"], origin["lon"]), (destination["lat"], destination["lon"])
     raw_routes, profile = tomtom.get_routes(o, d, departure, load_lb)
 
@@ -159,7 +159,8 @@ def plan_trip(origin: dict, destination: dict, departure: datetime,
     window_end = max(last_arrival, departure + timedelta(hours=HEATMAP_HOURS))
     longest_miles = max(r.distance_m for r in raw_routes) / geo.METERS_PER_MILE
     step = openmeteo.grid_step_for(longest_miles)        # coarser cells on very long hauls
-    forecasts = openmeteo.get_forecasts(checkpoint_points + heat_points, departure, window_end, step)
+    forecasts = openmeteo.get_forecasts(checkpoint_points + heat_points, departure, window_end,
+                                        step, supplied_weather)
     heatmap = build_heatmap(heat_points, heat_spacing, forecasts, departure, load_lb,
                             HEATMAP_HOURS, step)
 

@@ -47,7 +47,7 @@ backend/
     providers/tomtom.py   Routing and place search
     providers/openmeteo.py  Forecast fetch, caching and time sampling
     views.py, serializers.py, urls.py
-    tests/                39 unit and endpoint tests
+    tests/                43 unit and endpoint tests
 frontend/
   src/
     App.tsx               Layout and state
@@ -60,7 +60,7 @@ frontend/
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/places/?q=denver` | Type-ahead place search |
-| POST | `/api/plan/` | Routes, checkpoints, risk, recommendation and heatmap data |
+| POST | `/api/plan/` | Routes, checkpoints, risk, recommendation and heatmap data. Replies with `weather_requests` when the server is rate limited (see Performance notes) |
 | GET | `/api/health/` | Health check |
 
 `POST /api/plan/` body:
@@ -157,6 +157,13 @@ The brief leaves a few things open. These are the choices made:
 - Checkpoints and heatmap are fetched together, and request windows snap to
   6-hour blocks, so repeated searches and other trips in the same area and
   period are served from the cache.
+- **Weather relay.** Open-Meteo's free tier is limited per IP address, and
+  cloud hosts share their outbound addresses between many customers, so a
+  hosted API is often over the limit through no fault of its own. When that
+  happens the API replies with the exact forecast URLs it needs, the browser
+  fetches them under its own quota and posts the data back, and the API does
+  the scoring as usual. Locally, or with a paid key, the server fetches the
+  weather itself and this path is never used.
 - Open-Meteo's free tier is rate limited per minute, hour and day. The client
   limits itself to two requests at a time, retries briefly on a "too many
   concurrent requests" reply, and shows a clear "try again in a minute"

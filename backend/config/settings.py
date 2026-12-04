@@ -35,6 +35,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
 ]
 
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024    # client-relayed forecasts can be about 1 MB
+
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 DATABASES = {}

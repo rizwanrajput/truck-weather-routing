@@ -19,6 +19,8 @@ class PlanRequestSerializer(serializers.Serializer):
     departure = serializers.DateTimeField()
     load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
     interval_miles = serializers.ChoiceField(choices=[10, 25, 50])
+    # Forecast data fetched by the browser when the server is rate limited.
+    weather = serializers.ListField(child=serializers.DictField(), required=False, max_length=20)
 
     def validate_departure(self, value):
         now = timezone.now()
