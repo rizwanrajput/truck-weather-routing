@@ -5,7 +5,8 @@ based on the weather forecast at the time the truck will actually be at each
 point, the load weight, and travel time.
 
 - **Live app:** https://truck-weather-routing-six.vercel.app/
-- **Walkthrough video:** _add your Loom link here_
+- **Walkthrough video, part 1 (app demo and risk rules):** https://www.awesomescreenshot.com/video/58936032?key=6be28df8b4e598326ff5aa215c2c590c
+- **Walkthrough video, part 2 (tests, ranking logic, design decisions):** https://www.awesomescreenshot.com/video/58936142?key=72f903d254505c2b171d73d897a1313c
 
 ## What it does
 
